@@ -146,3 +146,50 @@ func TestActiveRunSaveAndRestore(t *testing.T) {
 		t.Errorf("snapshot restore mismatch: x=%.1f hp=%d flame=%v star0=%v", w2.Player.X, w2.Player.HP, w2.Player.HasFlameRelic, w2.Stars[0].Collected)
 	}
 }
+
+func TestSlopeCrestWalkNoSnag(t *testing.T) {
+	cfg := config.Default()
+	w := NewWorld(level.GetStage(1), nil, nil, &cfg)
+	// Start right before World 1's first 45-degree slope (col 14 -> flat top at col 15, row 13).
+	w.Player.X = 12 * 16
+	w.Player.Y = 13 * 16
+	for i := 0; i < 6; i++ {
+		w.Update(input.State{})
+	}
+	for i := 0; i < 45; i++ {
+		w.Update(input.State{Right: true})
+	}
+	// Must cleanly climb past col 15 onto the plateau without snagging!
+	if w.Player.X < 16*16 {
+		t.Fatalf("player snagged at top of slope: x=%.1f (expected >= 256)", w.Player.X)
+	}
+}
+
+func TestSingleBrickNoStickyWallSlideAndFairSpikeHitbox(t *testing.T) {
+	cfg := config.Default()
+	w := NewWorld(level.GetStage(2), nil, nil, &cfg)
+
+	// 1) Falling beside a 1-tile ceiling brick or single floating block should NOT trigger sticky wall-slide.
+	w1 := NewWorld(level.GetStage(1), nil, nil, &cfg)
+	w1.Player.X = float64(10*16) - 14 // right next to single floating brick at (10,10)
+	w1.Player.Y = float64(10 * 16)
+	w1.Player.VY = 2.0
+	w1.Update(input.State{Right: true})
+	if w1.Player.WallSlideDir != 0 {
+		t.Errorf("brushing a 1-tile brick should not activate wall slide, got dir=%d", w1.Player.WallSlideDir)
+	}
+
+	// 2) World 2 has spikes at col 14..16, row 13 (top of tile = 208, metal tips start at y = 215).
+	// Passing with feet at y = 213 (empty air above metal tips) must NOT hurt the player!
+	w.Player.X = float64(15 * 16)
+	w.Player.Y = float64(13*16) - 10 // HurtBounds bottom = 208-10 + 14.5 = 212.5 < 215
+	if w.touchesHazard(w.Player.HurtBounds()) {
+		t.Errorf("empty air above spike tips should not trigger damage")
+	}
+	// Dropping into the actual metal spikes (feet at y = 221) MUST trigger damage.
+	w.Player.Y = float64(13 * 16)
+	if !w.touchesHazard(w.Player.HurtBounds()) {
+		t.Errorf("touching actual spike tips should trigger damage")
+	}
+}
+

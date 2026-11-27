@@ -20,18 +20,18 @@ const (
 	TPS          = 60
 
 	playerMaxSpeed  = 2.65
-	playerAccel     = 0.28
-	playerAirAccel  = 0.20
-	playerFriction  = 0.24
-	playerJumpVel   = -6.05
-	playerDblJumpV  = -5.45
-	playerWallJumpX = 3.1
-	playerWallJumpY = -5.5
+	playerAccel     = 0.30
+	playerAirAccel  = 0.22
+	playerFriction  = 0.26
+	playerJumpVel   = -6.10
+	playerDblJumpV  = -5.50
+	playerWallJumpX = 3.0
+	playerWallJumpY = -5.6
 	playerHoldGrav  = 0.21
 	playerNormGrav  = 0.34
 	playerCutGrav   = 0.56
 	playerMaxFall   = 6.4
-	playerSlideFall = 1.35
+	playerSlideFall = 2.15
 
 	dashSpeed     = 5.6
 	dashDuration  = 9
@@ -49,6 +49,7 @@ type Player struct {
 	OnGround     bool
 	OnSlope      bool
 	WallSlideDir int // -1 left wall, +1 right wall, 0 none
+	WallJumpLock int // brief horizontal momentum lock right after a wall jump
 
 	HP            int
 	MaxHP         int
@@ -89,15 +90,20 @@ func (p *Player) Bounds() physics.Rect {
 	return physics.Rect{X: p.X + 2, Y: p.Y + 1, W: p.W, H: p.H}
 }
 
+// HurtBounds is slightly inset from the visual sprite so near-misses in mid-air feel fair.
+func (p *Player) HurtBounds() physics.Rect {
+	return physics.Rect{X: p.X + 3.5, Y: p.Y + 2.5, W: p.W - 3, H: p.H - 3}
+}
+
 func (p *Player) Damage(w *World, knockDir float64) {
 	if p.InvulnTimer > 0 || p.Dead || p.DashTimer > 0 {
 		return
 	}
 	p.HP--
 	p.InvulnTimer = 85
-	p.HurtKnock = 12
-	p.VX = knockDir * 2.4
-	p.VY = -3.6
+	p.HurtKnock = 6
+	p.VX = knockDir * 2.0
+	p.VY = -3.4
 	p.StompCombo = 0
 	w.TriggerShake(6, 12)
 	w.HitStop = 4
@@ -125,6 +131,9 @@ func (p *Player) Update(w *World, in input.State) {
 	if p.HurtKnock > 0 {
 		p.HurtKnock--
 	}
+	if p.WallJumpLock > 0 {
+		p.WallJumpLock--
+	}
 
 	// Dash trigger (ground or mid-air!).
 	if in.DashPressed && p.DashTimer == 0 && p.DashCD == 0 && (p.OnGround || p.AirDashReady) {
@@ -147,6 +156,7 @@ func (p *Player) Update(w *World, in input.State) {
 		p.DashDir = dir
 		p.VX = dir * dashSpeed
 		p.VY = 0
+		p.WallSlideDir = 0
 		w.TriggerShake(2.5, 6)
 		w.VFX.Burst(p.X+8, p.Y+10, 6, color.RGBA{R: 102, G: 236, B: 255, A: 255}, 1.8, 0.02)
 		if w.Audio != nil {
@@ -204,8 +214,8 @@ func (p *Player) Update(w *World, in input.State) {
 			w.VFX.AddAfterimage(p.X, p.Y, p.FacingRight, w.Atlas.KnightDash, col)
 		}
 	} else {
-		// Standard horizontal acceleration / deceleration.
-		if p.HurtKnock == 0 {
+		// Horizontal steering (briefly paused only during knockback or wall-jump kick).
+		if p.HurtKnock == 0 && p.WallJumpLock == 0 {
 			acc := playerAccel
 			if !p.OnGround {
 				acc = playerAirAccel
@@ -223,12 +233,13 @@ func (p *Player) Update(w *World, in input.State) {
 			}
 		}
 
-		// Jump execution: Ground/Coyote -> Wall Jump -> Double Jump!
+		// Jump execution: Ground/Coyote -> Wall Jump (only when actively sliding on a tall wall) -> Double Jump!
 		if p.JumpBuffer > 0 {
 			if p.CoyoteTimer > 0 {
 				p.VY = playerJumpVel
 				p.OnGround = false
 				p.OnSlope = false
+				p.WallSlideDir = 0
 				p.CoyoteTimer = 0
 				p.JumpBuffer = 0
 				w.VFX.Burst(p.X+8, p.Y+15, 5, color.RGBA{R: 230, G: 235, B: 245, A: 200}, 1.2, 0.04)
@@ -239,10 +250,12 @@ func (p *Player) Update(w *World, in input.State) {
 				p.VX = float64(-p.WallSlideDir) * playerWallJumpX
 				p.VY = playerWallJumpY
 				p.FacingRight = p.WallSlideDir < 0
+				p.WallJumpLock = 6
+				p.WallSlideDir = 0
 				p.JumpBuffer = 0
 				p.AirJumpsLeft = 1
 				p.AirDashReady = true
-				w.VFX.Burst(p.X+8+float64(p.WallSlideDir)*6, p.Y+8, 6, color.RGBA{R: 220, G: 232, B: 255, A: 220}, 1.5, 0.05)
+				w.VFX.Burst(p.X+8, p.Y+8, 6, color.RGBA{R: 220, G: 232, B: 255, A: 220}, 1.5, 0.05)
 				if w.Audio != nil {
 					w.Audio.PlaySFX("jump")
 				}
@@ -257,7 +270,7 @@ func (p *Player) Update(w *World, in input.State) {
 			}
 		}
 
-		// Gravity with variable jump height & wall-slide cap.
+		// Gravity with variable jump height & crisp non-sticky wall-slide cap.
 		grav := playerNormGrav
 		if p.VY < 0 {
 			if in.JumpHeld {
@@ -270,8 +283,8 @@ func (p *Player) Update(w *World, in input.State) {
 		maxFall := playerMaxFall
 		if p.WallSlideDir != 0 && p.VY > 0 {
 			maxFall = playerSlideFall
-			if p.AnimTick%6 == 0 {
-				w.VFX.Burst(p.X+8+float64(p.WallSlideDir)*6, p.Y+10, 1, color.RGBA{R: 210, G: 220, B: 240, A: 180}, 0.6, 0.05)
+			if p.AnimTick%7 == 0 {
+				w.VFX.Burst(p.X+8+float64(p.WallSlideDir)*6, p.Y+10, 1, color.RGBA{R: 210, G: 220, B: 240, A: 180}, 0.5, 0.05)
 			}
 		}
 		if p.VY > maxFall {
@@ -279,29 +292,45 @@ func (p *Player) Update(w *World, in input.State) {
 		}
 	}
 
-	// ---- Horizontal resolution (with automatic 45-degree slope climbing!) ----
+	// ---- Horizontal resolution (with smooth slope crest step-up & ledge-lip forgiveness!) ----
 	wasOnGround := p.OnGround
+	wasOnSlope := p.OnSlope
 	p.X += p.VX
 	p.clampHorizontalBounds(w)
 
-	p.WallSlideDir = 0
 	if hit, rect := w.CollidesSolidIgnoreSlopes(p.Bounds()); hit {
-		// Allow stepping smoothly onto a slope tile adjacent to flat ground.
-		if p.VX > 0 {
-			p.X = rect.X - p.W - 2
-			if !wasOnGround && in.Right {
-				p.WallSlideDir = 1
-			}
-		} else if p.VX < 0 {
-			p.X = rect.X + rect.W - 2
-			if !wasOnGround && in.Left {
-				p.WallSlideDir = -1
+		b := p.Bounds()
+		lipOverlap := b.Bottom() - rect.Y
+
+		// 1) Smoothly step onto flat ground at the top of a 45-degree slope (or forgiving 5px ledge lip when jumping forward).
+		maxStep := 5.0
+		if wasOnSlope {
+			maxStep = 9.0
+		}
+		stepped := false
+		if lipOverlap > 0 && lipOverlap <= maxStep && p.VY >= -2.5 {
+			testY := rect.Y - p.H - 1
+			testBox := physics.Rect{X: p.X + 2, Y: testY + 1, W: p.W, H: p.H}
+			if blocked, _ := w.CollidesSolidIgnoreSlopes(testBox); !blocked {
+				p.Y = testY
+				if p.VY > 0 {
+					p.VY = 0
+				}
+				stepped = true
 			}
 		}
-		p.VX = 0
+
+		if !stepped {
+			if p.VX > 0 {
+				p.X = rect.X - p.W - 2
+			} else if p.VX < 0 {
+				p.X = rect.X + rect.W - 2
+			}
+			p.VX = 0
+		}
 	}
 
-	// ---- Vertical resolution (Solid tiles -> Slopes -> One-Way -> Moving Platforms) ----
+	// ---- Vertical resolution (Slopes -> Solid tiles + Ceiling Corner Nudge -> One-Way -> Moving Platforms) ----
 	prevBottom := p.Bounds().Bottom()
 	p.Y += p.VY
 	if p.Y < 0 {
@@ -314,8 +343,8 @@ func (p *Player) Update(w *World, in input.State) {
 	p.OnGround = false
 	p.OnSlope = false
 
-	// 1. Check 45-degree slopes at player's horizontal foot center.
-	if p.VY >= -0.5 {
+	// 1. Check 45-degree slopes strictly when not rising (never snatches you back down mid-jump!).
+	if p.VY >= 0 {
 		if onSlope, surfY := w.SampleSlope(p.Bounds(), wasOnGround); onSlope {
 			p.Y = surfY - p.H - 1
 			p.VY = 0
@@ -334,9 +363,27 @@ func (p *Player) Update(w *World, in input.State) {
 			}
 		} else {
 			if hit, rect, col, row := w.CollidesCeilingTile(p.Bounds()); hit {
-				p.Y = rect.Y + rect.H - 1
-				p.VY = 0
-				w.OnBlockHeadbutt(col, row)
+				// Ceiling corner nudge: if barely grazing a block corner (<= 4.5px), slide around cleanly!
+				b := p.Bounds()
+				nudged := false
+				if b.Right()-rect.X <= 4.5 && b.X < rect.X {
+					testX := rect.X - p.W - 2.1
+					if ok, _ := w.CollidesSolidIgnoreSlopes(physics.Rect{X: testX + 2, Y: p.Y + 1, W: p.W, H: p.H}); !ok {
+						p.X = testX
+						nudged = true
+					}
+				} else if rect.Right()-b.X <= 4.5 && b.Right() > rect.Right() {
+					testX := rect.Right() - 1.9
+					if ok, _ := w.CollidesSolidIgnoreSlopes(physics.Rect{X: testX + 2, Y: p.Y + 1, W: p.W, H: p.H}); !ok {
+						p.X = testX
+						nudged = true
+					}
+				}
+				if !nudged {
+					p.Y = rect.Y + rect.H - 1
+					p.VY = 0
+					w.OnBlockHeadbutt(col, row)
+				}
 			}
 		}
 	}
@@ -359,6 +406,17 @@ func (p *Player) Update(w *World, in input.State) {
 			p.X += mp.DX
 			p.Y += mp.DY
 			p.clampHorizontalBounds(w)
+		}
+	}
+
+	// ---- Recompute Wall-Slide state AFTER movement resolution ----
+	// Only activate when falling downward AND pressing into a genuine tall vertical wall (not a 1-tile brick or ledge lip!).
+	p.WallSlideDir = 0
+	if !p.OnGround && p.VY > 0.6 && p.DashTimer == 0 {
+		if in.Right && !in.Left && w.HasTallWall(p.Bounds(), 1) {
+			p.WallSlideDir = 1
+		} else if in.Left && !in.Right && w.HasTallWall(p.Bounds(), -1) {
+			p.WallSlideDir = -1
 		}
 	}
 
@@ -430,7 +488,6 @@ func (p *Player) Draw(screen *ebiten.Image, atlas *gfx.Atlas, camX, camY float64
 	}
 	op.GeoM.Translate(p.X-camX, p.Y-camY)
 	if p.HasFlameRelic {
-		// Warm golden-crimson aura tint for Flame Relic Knight!
 		op.ColorScale.Scale(1.25, 1.02, 0.82, 1)
 	}
 	screen.DrawImage(img, op)

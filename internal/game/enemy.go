@@ -56,6 +56,16 @@ func (e *Enemy) Bounds() physics.Rect {
 	return physics.Rect{X: e.X + 1, Y: e.Y + 2, W: e.W, H: e.H}
 }
 
+// StompBounds is slightly generous vertically on top for reliable, satisfying enemy stomps.
+func (e *Enemy) StompBounds() physics.Rect {
+	return physics.Rect{X: e.X, Y: e.Y, W: e.W + 2, H: e.H + 2}
+}
+
+// HurtBounds is inset inside the sprite so grazing empty air corners mid-jump never causes unfair damage.
+func (e *Enemy) HurtBounds() physics.Rect {
+	return physics.Rect{X: e.X + 3.5, Y: e.Y + 4.5, W: e.W - 5, H: e.H - 4}
+}
+
 func (e *Enemy) Update(w *World) {
 	if e.State == EnemyDead {
 		return

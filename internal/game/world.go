@@ -254,13 +254,17 @@ func (w *World) CollidesCeilingTile(r physics.Rect) (bool, physics.Rect, int, in
 	return found, bestRect, bestCol, bestRow
 }
 
-// SampleSlope checks if an actor's foot center is resting on or entering a 45-degree slope tile.
+// SampleSlope checks if an actor's foot center is resting on or descending onto a 45-degree slope tile.
 func (w *World) SampleSlope(r physics.Rect, wasGrounded bool) (bool, float64) {
 	cx := r.CenterX()
 	col := int(math.Floor(cx / 16))
-	footRow := int(math.Floor((r.Bottom() - 1) / 16))
+	footRow := int(math.Floor((r.Bottom() - 0.5) / 16))
 
-	for row := footRow - 1; row <= footRow+1; row++ {
+	maxRow := footRow
+	if wasGrounded {
+		maxRow = footRow + 1 // Stick cleanly when walking downhill!
+	}
+	for row := footRow; row <= maxRow; row++ {
 		k := w.TileAt(col, row)
 		if k != level.TileSlopeRight && k != level.TileSlopeLeft {
 			continue
@@ -268,15 +272,32 @@ func (w *World) SampleSlope(r physics.Rect, wasGrounded bool) (bool, float64) {
 		tileX := float64(col * 16)
 		tileY := float64(row * 16)
 		surfY := physics.SlopeSurfaceY(tileX, tileY, 16, cx, k == level.TileSlopeRight)
-		snapTol := 4.0
+		snapTol := 3.5
 		if wasGrounded {
-			snapTol = 9.0 // Stick smoothly while walking downhill!
+			snapTol = 8.5
 		}
-		if r.Bottom() >= surfY-snapTol && r.Bottom() <= tileY+17 {
+		if r.Bottom() >= surfY-snapTol && r.Bottom() <= tileY+16.5 {
 			return true, surfY
 		}
 	}
 	return false, 0
+}
+
+// HasTallWall returns true only when a genuine vertical wall (>=2 solid tiles tall, not a 1-tile ledge lip)
+// sits immediately adjacent to the player's side (dir = -1 left, +1 right).
+func (w *World) HasTallWall(r physics.Rect, dir int) bool {
+	probeX := r.Right() + 1.5
+	if dir < 0 {
+		probeX = r.X - 1.5
+	}
+	col := int(math.Floor(probeX / 16))
+	topRow := int(math.Floor((r.Y + 2) / 16))
+	botRow := int(math.Floor((r.Bottom() - 2) / 16))
+	// Require solid tiles at both upper and lower torso AND a wall tile continuing vertically (not a single floating brick).
+	if !isSolidFull(w.TileAt(col, topRow)) || !isSolidFull(w.TileAt(col, botRow)) {
+		return false
+	}
+	return isSolidFull(w.TileAt(col, topRow-1)) || isSolidFull(w.TileAt(col, botRow+1))
 }
 
 func (w *World) CollidesOneWay(r physics.Rect, prevBottom float64) (bool, float64) {
@@ -398,6 +419,7 @@ func (w *World) Update(in input.State) {
 
 	w.Player.Update(w, in)
 	pBox := w.Player.Bounds()
+	pHurt := w.Player.HurtBounds()
 
 	// Pit fall or hazard tiles (Spikes / Lava).
 	if w.Player.Y > float64(w.Stage.HeightRows*16)+12 {
@@ -409,7 +431,7 @@ func (w *World) Update(in input.State) {
 		}
 		return
 	}
-	if w.touchesHazard(pBox) {
+	if w.touchesHazard(pHurt) {
 		dir := -1.0
 		if !w.Player.FacingRight {
 			dir = 1.0
@@ -546,7 +568,7 @@ func (w *World) Update(in input.State) {
 				b.Alive = false
 				w.Boss.TakeHit(w, 1)
 			}
-		} else if bb.Intersects(pBox) {
+		} else if bb.Intersects(pHurt) {
 			b.Alive = false
 			dir := 1.0
 			if b.VX < 0 {
@@ -586,12 +608,11 @@ func (w *World) Update(in input.State) {
 			}
 		}
 
-		if !pBox.Intersects(eb) {
-			continue
-		}
-
 		// Kick a stationary beetle shell!
 		if e.State == EnemyShellIdle {
+			if !pBox.Intersects(eb) {
+				continue
+			}
 			e.State = EnemyShellSpin
 			e.ShellSafe = 14
 			if w.Player.Bounds().CenterX() < eb.CenterX() {
@@ -606,9 +627,9 @@ func (w *World) Update(in input.State) {
 			continue
 		}
 
-		// Stomp check (descending onto upper half of enemy, or dashing right through!).
-		isStomp := w.Player.VY > 0 && (pBox.Bottom()-w.Player.VY) <= eb.Y+9
-		if isStomp {
+		// Stomp check uses generous top StompBounds so descending or apex landings reliably bounce!
+		stompBox := e.StompBounds()
+		if pBox.Intersects(stompBox) && w.Player.VY >= -0.35 && (pBox.Bottom()-math.Max(0, w.Player.VY)) <= stompBox.Y+stompBox.H*0.65 {
 			w.Player.StompCombo++
 			pts := 200 * w.Player.StompCombo
 			w.Score += pts
@@ -644,6 +665,10 @@ func (w *World) Update(in input.State) {
 		if e.State == EnemyShellSpin && e.ShellSafe > 0 {
 			continue
 		}
+		// Damage requires overlapping the tight inset HurtBounds of both player and enemy!
+		if !pHurt.Intersects(e.HurtBounds()) {
+			continue
+		}
 		dir := 1.0
 		if w.Player.X < e.X {
 			dir = -1.0
@@ -661,19 +686,17 @@ func (w *World) Update(in input.State) {
 		if w.BossActive && w.Boss.Alive {
 			w.Boss.Update(w)
 			bb := w.Boss.Bounds()
-			if pBox.Intersects(bb) {
-				if w.Player.VY > 0 && (pBox.Bottom()-w.Player.VY) <= bb.Y+12 {
-					w.Boss.TakeHit(w, 2)
-					w.Player.VY = -6.2
-					w.Player.AirJumpsLeft = 1
-					w.Player.AirDashReady = true
-				} else {
-					dir := 1.0
-					if w.Player.X < w.Boss.X {
-						dir = -1.0
-					}
-					w.Player.Damage(w, dir)
+			if pBox.Intersects(bb) && w.Player.VY >= -0.35 && (pBox.Bottom()-math.Max(0, w.Player.VY)) <= bb.Y+14 {
+				w.Boss.TakeHit(w, 2)
+				w.Player.VY = -6.2
+				w.Player.AirJumpsLeft = 1
+				w.Player.AirDashReady = true
+			} else if pHurt.Intersects(physics.Rect{X: bb.X + 3, Y: bb.Y + 4, W: bb.W - 6, H: bb.H - 5}) {
+				dir := 1.0
+				if w.Player.X < w.Boss.X {
+					dir = -1.0
 				}
+				w.Player.Damage(w, dir)
 			}
 		}
 	}
@@ -695,9 +718,7 @@ func (w *World) Update(in input.State) {
 	w.updateCamera()
 }
 
-func (w *World) touchesHazard(r physics.Rect) bool {
-	// Slightly inset hazard box for generous, fair platforming.
-	hr := physics.Rect{X: r.X + 2, Y: r.Y + 3, W: r.W - 4, H: r.H - 4}
+func (w *World) touchesHazard(hr physics.Rect) bool {
 	c1 := int(math.Floor(hr.X / 16))
 	c2 := int(math.Floor(hr.Right() / 16))
 	r1 := int(math.Floor(hr.Y / 16))
@@ -705,8 +726,18 @@ func (w *World) touchesHazard(r physics.Rect) bool {
 	for row := r1; row <= r2; row++ {
 		for col := c1; col <= c2; col++ {
 			k := w.TileAt(col, row)
-			if k == level.TileSpike || k == level.TileLava {
-				return true
+			switch k {
+			case level.TileSpike:
+				// Match exact metal spike pixels (bottom 9px, narrow tips) — zero air-collision deaths!
+				spikeBox := physics.Rect{X: float64(col*16) + 3, Y: float64(row*16) + 7, W: 10, H: 9}
+				if hr.Intersects(spikeBox) {
+					return true
+				}
+			case level.TileLava:
+				lavaBox := physics.Rect{X: float64(col*16) + 1, Y: float64(row*16) + 5, W: 14, H: 11}
+				if hr.Intersects(lavaBox) {
+					return true
+				}
 			}
 		}
 	}
