@@ -48,6 +48,9 @@ type Player struct {
 	FacingRight  bool
 	OnGround     bool
 	OnSlope      bool
+	OnOneWay     bool
+	DropThrough  int
+	RidingPlat   *MovingPlatform
 	WallSlideDir int // -1 left wall, +1 right wall, 0 none
 	WallJumpLock int // brief horizontal momentum lock right after a wall jump
 
@@ -104,6 +107,7 @@ func (p *Player) Damage(w *World, knockDir float64) {
 	p.HurtKnock = 6
 	p.VX = knockDir * 2.0
 	p.VY = -3.4
+	p.RidingPlat = nil
 	p.StompCombo = 0
 	w.TriggerShake(6, 12)
 	w.HitStop = 4
@@ -133,6 +137,31 @@ func (p *Player) Update(w *World, in input.State) {
 	}
 	if p.WallJumpLock > 0 {
 		p.WallJumpLock--
+	}
+	if p.DropThrough > 0 {
+		p.DropThrough--
+	}
+
+	// Carry player seamlessly with the moving platform they were riding (handles downward & diagonal lifts cleanly).
+	if p.RidingPlat != nil {
+		mp := p.RidingPlat
+		p.X += mp.DX
+		p.clampHorizontalBounds(w)
+		if hit, rect := w.CollidesSolidIgnoreSlopes(p.Bounds()); hit {
+			if mp.DX > 0 {
+				p.X = rect.X - p.W - 2
+			} else if mp.DX < 0 {
+				p.X = rect.X + rect.W - 2
+			}
+		}
+		p.Y += mp.DY
+		if hit, rect := w.CollidesSolidIgnoreSlopes(p.Bounds()); hit {
+			if mp.DY < 0 {
+				p.Y = rect.Y + rect.H - 1
+			} else if mp.DY > 0 {
+				p.Y = rect.Y - p.H - 1
+			}
+		}
 	}
 
 	// Dash trigger (ground or mid-air!).
@@ -233,12 +262,25 @@ func (p *Player) Update(w *World, in input.State) {
 			}
 		}
 
+		// Drop smoothly through a one-way bridge when pressing Down + Jump!
+		if in.Down && in.JumpPressed && p.OnOneWay && p.OnGround {
+			p.DropThrough = 10
+			p.Y += 2
+			p.OnGround = false
+			p.OnOneWay = false
+			p.RidingPlat = nil
+			p.CoyoteTimer = 0
+			p.JumpBuffer = 0
+		}
+
 		// Jump execution: Ground/Coyote -> Wall Jump (only when actively sliding on a tall wall) -> Double Jump!
 		if p.JumpBuffer > 0 {
 			if p.CoyoteTimer > 0 {
 				p.VY = playerJumpVel
 				p.OnGround = false
 				p.OnSlope = false
+				p.OnOneWay = false
+				p.RidingPlat = nil
 				p.WallSlideDir = 0
 				p.CoyoteTimer = 0
 				p.JumpBuffer = 0
@@ -252,6 +294,7 @@ func (p *Player) Update(w *World, in input.State) {
 				p.FacingRight = p.WallSlideDir < 0
 				p.WallJumpLock = 6
 				p.WallSlideDir = 0
+				p.RidingPlat = nil
 				p.JumpBuffer = 0
 				p.AirJumpsLeft = 1
 				p.AirDashReady = true
@@ -262,6 +305,7 @@ func (p *Player) Update(w *World, in input.State) {
 			} else if p.AirJumpsLeft > 0 {
 				p.VY = playerDblJumpV
 				p.AirJumpsLeft--
+				p.RidingPlat = nil
 				p.JumpBuffer = 0
 				w.VFX.Burst(p.X+8, p.Y+14, 8, color.RGBA{R: 162, G: 236, B: 255, A: 240}, 1.7, 0.03)
 				if w.Audio != nil {
@@ -342,6 +386,8 @@ func (p *Player) Update(w *World, in input.State) {
 
 	p.OnGround = false
 	p.OnSlope = false
+	p.OnOneWay = false
+	p.RidingPlat = nil
 
 	// 1. Check 45-degree slopes strictly when not rising (never snatches you back down mid-jump!).
 	if p.VY >= 0 {
@@ -388,24 +434,23 @@ func (p *Player) Update(w *World, in input.State) {
 		}
 	}
 
-	// 3. One-way platforms (skip if holding Down + Jump to drop through!).
-	if !p.OnGround && p.VY >= 0 && !(in.Down && in.JumpPressed) {
+	// 3. One-way platforms (respects DropThrough timer!).
+	if !p.OnGround && p.VY >= 0 && p.DropThrough == 0 {
 		if hit, topY := w.CollidesOneWay(p.Bounds(), prevBottom); hit {
 			p.Y = topY - p.H - 1
 			p.VY = 0
 			p.OnGround = true
+			p.OnOneWay = true
 		}
 	}
 
-	// 4. Moving platforms (land on top + carry player seamlessly!).
+	// 4. Moving platforms (attach RidingPlat so next tick carries DX/DY seamlessly!).
 	if !p.OnGround && p.VY >= 0 {
 		if mp := w.CollidesMovingPlatform(p.Bounds(), prevBottom); mp != nil {
 			p.Y = mp.Y - p.H - 1
 			p.VY = 0
 			p.OnGround = true
-			p.X += mp.DX
-			p.Y += mp.DY
-			p.clampHorizontalBounds(w)
+			p.RidingPlat = mp
 		}
 	}
 

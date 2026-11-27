@@ -321,7 +321,8 @@ func (w *World) CollidesOneWay(r physics.Rect, prevBottom float64) (bool, float6
 func (w *World) CollidesMovingPlatform(r physics.Rect, prevBottom float64) *MovingPlatform {
 	for _, mp := range w.MovingPlatforms {
 		if r.Right() > mp.X+2 && r.X < mp.X+mp.W-2 {
-			if prevBottom <= mp.Y+5 && r.Bottom() >= mp.Y-1 {
+			prevPlatTop := mp.Y - mp.DY
+			if prevBottom <= prevPlatTop+6 && r.Bottom() >= mp.Y-2 {
 				return mp
 			}
 		}
@@ -751,7 +752,9 @@ func (w *World) respawnAtCheckpoint() {
 	w.Player.VY = 0
 	w.Player.HP = 3
 	w.Player.Dead = false
-	w.Player.InvulnTimer = 60
+	w.Player.RidingPlat = nil
+	w.Player.InvulnTimer = 90
+	w.Bolts = nil
 	w.BossActive = false
 	if w.Stage.BossArena.Enabled {
 		w.Boss = NewBoss(w.Stage.BossArena.SpawnCol, w.Stage.BossArena.SpawnRow)
@@ -820,6 +823,7 @@ func (w *World) ExportActiveRun() *storage.ActiveRun {
 		Elapsed:       w.Elapsed,
 		CheckpointX:   w.CheckpointX,
 		CheckpointY:   w.CheckpointY,
+		BossDefeated:  w.Boss != nil && !w.Boss.Alive,
 	}
 	for _, c := range w.Coins {
 		if c.Collected {
@@ -855,6 +859,17 @@ func (w *World) RestoreActiveRun(ar *storage.ActiveRun) {
 	w.Elapsed = ar.Elapsed
 	w.CheckpointX = ar.CheckpointX
 	w.CheckpointY = ar.CheckpointY
+
+	// Restore visual activated state for any reached checkpoints.
+	for _, cp := range w.Checkpoints {
+		if math.Abs(float64(cp.Col*16)-w.CheckpointX) < 4 {
+			cp.Activated = true
+		}
+	}
+	if ar.BossDefeated && w.Boss != nil {
+		w.Boss.Alive = false
+		w.Boss.HP = 0
+	}
 
 	coinSet := make(map[string]bool, len(ar.TakenCoins))
 	for _, k := range ar.TakenCoins {

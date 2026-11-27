@@ -193,3 +193,44 @@ func TestSingleBrickNoStickyWallSlideAndFairSpikeHitbox(t *testing.T) {
 	}
 }
 
+func TestOneWayDropThroughAndDownwardLift(t *testing.T) {
+	cfg := config.Default()
+	// World 1 has a one-way bridge at col 28..32, row 6 (topY = 96).
+	w := NewWorld(level.GetStage(1), nil, nil, &cfg)
+	w.Player.X = float64(30 * 16)
+	w.Player.Y = float64(6*16) - w.Player.H - 1
+	w.Player.VY = 0.5
+	w.Update(input.State{})
+	if !w.Player.OnGround || !w.Player.OnOneWay {
+		t.Fatalf("expected player grounded on one-way platform, onGround=%v onOneWay=%v", w.Player.OnGround, w.Player.OnOneWay)
+	}
+
+	// Press Down + Jump -> must drop BELOW the platform instead of jumping up!
+	platTop := float64(6 * 16)
+	w.Update(input.State{Down: true, JumpPressed: true, JumpHeld: true})
+	for i := 0; i < 8; i++ {
+		w.Update(input.State{Down: true})
+	}
+	if w.Player.Bounds().Bottom() <= platTop+6 {
+		t.Errorf("Down+Jump should drop through one-way platform, bottom=%.1f platTop=%.1f", w.Player.Bounds().Bottom(), platTop)
+	}
+
+	// Verify descending moving platform keeps player steadily grounded (no jitter!).
+	w2 := NewWorld(level.GetStage(2), nil, nil, &cfg)
+	mp := w2.MovingPlatforms[2] // vertical lift moving between row 14 and row 9
+	mp.T = 0.9
+	mp.Dir = -1 // moving downward!
+	mp.Update()
+	w2.Player.X = mp.X + 12
+	w2.Player.Y = mp.Y - w2.Player.H - 1
+	w2.Player.VY = 0.5
+	w2.Update(input.State{})
+	for i := 0; i < 15; i++ {
+		w2.Update(input.State{})
+		if !w2.Player.OnGround {
+			t.Fatalf("tick %d: player detached from descending moving platform!", i)
+		}
+	}
+}
+
+

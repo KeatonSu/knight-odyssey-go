@@ -92,18 +92,30 @@ func (e *Enemy) Update(w *World) {
 		return
 	}
 
-	// Grounded enemies & spinning shells.
+	// Grounded enemies & spinning shells (with smooth 45-degree slope-crest step-up).
 	if e.State != EnemyShellIdle {
 		e.X += e.VX
 		if hit, rect := w.CollidesSolidIgnoreSlopes(e.Bounds()); hit {
-			if e.VX > 0 {
-				e.X = rect.X - e.W - 1
-			} else {
-				e.X = rect.X + rect.W - 1
+			lip := e.Bounds().Bottom() - rect.Y
+			stepped := false
+			if lip > 0 && lip <= 8 {
+				testY := rect.Y - e.H - 2
+				testBox := physics.Rect{X: e.X + 1, Y: testY + 2, W: e.W, H: e.H}
+				if blocked, _ := w.CollidesSolidIgnoreSlopes(testBox); !blocked {
+					e.Y = testY
+					stepped = true
+				}
 			}
-			e.VX = -e.VX
-			if e.State == EnemyShellSpin && w.Audio != nil {
-				w.Audio.PlaySFX("stomp")
+			if !stepped {
+				if e.VX > 0 {
+					e.X = rect.X - e.W - 1
+				} else {
+					e.X = rect.X + rect.W - 1
+				}
+				e.VX = -e.VX
+				if e.State == EnemyShellSpin && w.Audio != nil {
+					w.Audio.PlaySFX("stomp")
+				}
 			}
 		}
 	}
@@ -375,6 +387,7 @@ func (b *Boss) Update(w *World) {
 				&Projectile{FromPlayer: false, X: b.X + 8, Y: b.Y + 22, VX: -2.4, VY: 0, Alive: true, Col: color.RGBA{R: 255, G: 112, B: 38, A: 255}},
 				&Projectile{FromPlayer: false, X: b.X + 24, Y: b.Y + 22, VX: 2.4, VY: 0, Alive: true, Col: color.RGBA{R: 255, G: 112, B: 38, A: 255}},
 			)
+			b.VX = 0
 			b.Phase = 2
 			b.Timer = 50
 		}

@@ -361,7 +361,7 @@ func buildStage4Magma() *StageDef {
 		Biome: gfx.BiomeMagma, BGM: "magma",
 		WidthCols: W, HeightRows: H, Grid: g,
 		SpawnCol: 3, SpawnRow: 11,
-		PortalCol: 130, PortalRow: 12, // Appears / activates once Boss is defeated!
+		PortalCol: 118, PortalRow: 12, // Appears in center of arena once Boss is defeated!
 		RelicBlocks: []RelicBlockSpec{
 			{Col: 12, Row: 9, Drop: DropFlameRelic},
 			{Col: 57, Row: 8, Drop: DropHeart},

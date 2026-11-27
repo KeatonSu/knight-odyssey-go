@@ -48,6 +48,7 @@ type App struct {
 	titleScroll  float64
 	menuIdx      int
 	cursorY      float32
+	cursorSnap   bool
 	overlayAnim  float64 // 0..1 smooth slide/alpha for pause/settings/slots
 	worldIdx     int     // 0..3 selected world card
 	clearStageID int
@@ -63,13 +64,13 @@ func New() *App {
 	cfg := config.Load()
 	bank := storage.LoadBank()
 	a := &App{
-		atlas:    gfx.NewAtlas(),
-		audio:    audio.NewManager(cfg.BGMVolume, cfg.SFXVolume),
-		settings: cfg,
-		bank:     bank,
-		slotIdx:  bank.LastSlot,
-		scene:    SceneTitle,
-		cursorY:  136,
+		atlas:      gfx.NewAtlas(),
+		audio:      audio.NewManager(cfg.BGMVolume, cfg.SFXVolume),
+		settings:   cfg,
+		bank:       bank,
+		slotIdx:    bank.LastSlot,
+		scene:      SceneTitle,
+		cursorSnap: true,
 	}
 	a.audio.PlayBGM("title")
 	return a
@@ -88,10 +89,34 @@ func (a *App) hasAnySave() bool {
 	return false
 }
 
+// bestContinueSlot returns LastSlot if non-empty, otherwise the first non-empty save slot.
+func (a *App) bestContinueSlot() int {
+	if !a.bank.Slots[a.bank.LastSlot].Empty {
+		return a.bank.LastSlot
+	}
+	for i := range a.bank.Slots {
+		if !a.bank.Slots[i].Empty {
+			return i
+		}
+	}
+	return a.bank.LastSlot
+}
+
+// firstEmptyOrActiveSlot prefers an unused slot for New Adventure so existing saves aren't silently overwritten.
+func (a *App) firstEmptyOrActiveSlot() int {
+	for i := range a.bank.Slots {
+		if a.bank.Slots[i].Empty {
+			return i
+		}
+	}
+	return a.slotIdx
+}
+
 func (a *App) switchScene(next Scene, withTransition bool, bgm string) {
 	apply := func() {
 		a.scene = next
 		a.menuIdx = 0
+		a.cursorSnap = true
 		a.overlayAnim = 0
 		if bgm != "" {
 			a.audio.PlayBGM(bgm)
@@ -191,7 +216,7 @@ func (a *App) recordStageClear() {
 	if id < level.TotalStages && sl.UnlockedStage < id+1 {
 		sl.UnlockedStage = id + 1
 	}
-	sl.TotalScore += a.clearScore
+	sl.RecalcTotalScore()
 	sl.TotalCoins += a.world.CoinsGot
 	sl.Active = nil // cleared stage; next continue goes to World Select
 	sl.Touch()
@@ -201,6 +226,7 @@ func (a *App) recordStageClear() {
 	if id == level.TotalStages {
 		a.switchScene(SceneVictory, true, "title")
 	} else {
+		a.audio.StopBGM()
 		a.switchScene(SceneStageClear, true, "")
 	}
 }
@@ -254,6 +280,9 @@ func (a *App) titleItems() []string {
 
 func (a *App) updateTitle(in input.State) {
 	items := a.titleItems()
+	if a.menuIdx >= len(items) {
+		a.menuIdx = 0
+	}
 	if in.MenuUp {
 		a.menuIdx = (a.menuIdx - 1 + len(items)) % len(items)
 		a.audio.PlaySFX("menu_move")
@@ -266,10 +295,12 @@ func (a *App) updateTitle(in input.State) {
 		choice := items[a.menuIdx]
 		switch choice {
 		case "CONTINUE":
-			a.loadFromSlot(a.bank.LastSlot)
+			a.loadFromSlot(a.bestContinueSlot())
 		case "START ADVENTURE", "NEW ADVENTURE":
-			sl := a.activeSlot()
-			*sl = storage.NewSlot()
+			target := a.firstEmptyOrActiveSlot()
+			a.slotIdx = target
+			a.bank.LastSlot = target
+			a.bank.Slots[target] = storage.NewSlot()
 			_ = storage.SaveAll(a.bank)
 			a.launchStage(1, nil)
 		case "WORLD SELECT":
@@ -279,11 +310,13 @@ func (a *App) updateTitle(in input.State) {
 			a.returnScene = SceneTitle
 			a.scene = SceneSaveSlots
 			a.menuIdx = a.slotIdx
+			a.cursorSnap = true
 			a.overlayAnim = 0
 		case "SETTINGS":
 			a.returnScene = SceneTitle
 			a.scene = SceneSettings
 			a.menuIdx = 0
+			a.cursorSnap = true
 			a.overlayAnim = 0
 		}
 	}
@@ -326,6 +359,7 @@ func (a *App) updatePlaying(in input.State) {
 	if in.Pause {
 		a.scene = ScenePause
 		a.menuIdx = 0
+		a.cursorSnap = true
 		a.overlayAnim = 0
 		a.audio.PlaySFX("menu_select")
 		return
@@ -376,17 +410,20 @@ func (a *App) updatePause(in input.State) {
 			a.returnScene = ScenePause
 			a.scene = SceneSaveSlots
 			a.menuIdx = a.slotIdx
+			a.cursorSnap = true
 			a.overlayAnim = 0
 		case "LOAD SLOT":
 			a.saveMode = false
 			a.returnScene = ScenePause
 			a.scene = SceneSaveSlots
 			a.menuIdx = a.slotIdx
+			a.cursorSnap = true
 			a.overlayAnim = 0
 		case "SETTINGS":
 			a.returnScene = ScenePause
 			a.scene = SceneSettings
 			a.menuIdx = 0
+			a.cursorSnap = true
 			a.overlayAnim = 0
 		case "WORLD SELECT":
 			a.switchScene(SceneWorldSelect, true, "title")
@@ -401,6 +438,7 @@ func (a *App) updateSaveSlots(in input.State) {
 		a.audio.PlaySFX("menu_back")
 		a.scene = a.returnScene
 		a.menuIdx = 0
+		a.cursorSnap = true
 		a.overlayAnim = 0
 		return
 	}
@@ -432,12 +470,23 @@ func (a *App) updateSaveSlots(in input.State) {
 
 const settingsRows = 7
 
+func (a *App) stepCursor(target float32) float32 {
+	if a.cursorSnap {
+		a.cursorY = target
+		a.cursorSnap = false
+	} else {
+		a.cursorY += (target - a.cursorY) * 0.34
+	}
+	return a.cursorY
+}
+
 func (a *App) updateSettings(in input.State) {
 	if in.Cancel {
 		_ = config.Save(a.settings)
 		a.audio.PlaySFX("menu_back")
 		a.scene = a.returnScene
 		a.menuIdx = 0
+		a.cursorSnap = true
 		a.overlayAnim = 0
 		return
 	}
@@ -493,6 +542,7 @@ func (a *App) updateSettings(in input.State) {
 			a.audio.PlaySFX("menu_back")
 			a.scene = a.returnScene
 			a.menuIdx = 0
+			a.cursorSnap = true
 			a.overlayAnim = 0
 			return
 		}
@@ -610,8 +660,7 @@ func (a *App) drawTitle(screen *ebiten.Image) {
 	ui.DrawPanel(screen, 146, panelY, 188, panelH)
 
 	targetCursor := panelY + 8 + float32(a.menuIdx*18)
-	a.cursorY += (targetCursor - a.cursorY) * 0.32
-	ui.DrawHighlightBar(screen, 154, a.cursorY, 172, 15)
+	ui.DrawHighlightBar(screen, 154, a.stepCursor(targetCursor), 172, 15)
 
 	for i, lbl := range items {
 		col := ui.ColMuted
@@ -709,8 +758,7 @@ func (a *App) drawPauseOverlay(screen *ebiten.Image) {
 	ui.DrawTextCentered(screen, "GAME PAUSED", game.ScreenWidth*0.5, float64(panelY+14), 1.5, ui.ColGold)
 
 	targetCursor := panelY + 38 + float32(a.menuIdx*20)
-	a.cursorY += (targetCursor - a.cursorY) * 0.35
-	ui.DrawHighlightBar(screen, 148, a.cursorY, 184, 16)
+	ui.DrawHighlightBar(screen, 148, a.stepCursor(targetCursor), 184, 16)
 
 	for i, lbl := range pauseItems {
 		col := ui.ColMuted
@@ -778,8 +826,7 @@ func (a *App) drawSettings(screen *ebiten.Image) {
 	}
 
 	targetCursor := py + 38 + float32(a.menuIdx*23)
-	a.cursorY += (targetCursor - a.cursorY) * 0.35
-	ui.DrawHighlightBar(screen, 78, a.cursorY, 324, 18)
+	ui.DrawHighlightBar(screen, 78, a.stepCursor(targetCursor), 324, 18)
 
 	for i, lbl := range labels {
 		ry := py + 43 + float32(i*23)

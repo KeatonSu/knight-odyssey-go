@@ -30,23 +30,24 @@ type ActiveRun struct {
 	TakenCoins    []string `json:"taken_coins,omitempty"`
 	TakenStars    []int    `json:"taken_stars,omitempty"`
 	UsedBlocks    []string `json:"used_blocks,omitempty"`
+	BossDefeated  bool     `json:"boss_defeated,omitempty"`
 }
 
 // Slot represents one of 3 full save slots.
 type Slot struct {
-	Empty         bool                     `json:"empty"`
-	UpdatedAt     string                   `json:"updated_at"`
-	UnlockedStage int                      `json:"unlocked_stage"` // 1..4
-	TotalScore    int                      `json:"total_score"`
-	TotalCoins    int                      `json:"total_coins"`
+	Empty         bool                       `json:"empty"`
+	UpdatedAt     string                     `json:"updated_at"`
+	UnlockedStage int                        `json:"unlocked_stage"` // 1..4
+	TotalScore    int                        `json:"total_score"`
+	TotalCoins    int                        `json:"total_coins"`
 	Stages        [TotalWorlds]StageProgress `json:"stages"`
-	Active        *ActiveRun               `json:"active,omitempty"`
+	Active        *ActiveRun                 `json:"active,omitempty"`
 }
 
 // SaveBank holds all 3 save slots and tracks the most recently played slot.
 type SaveBank struct {
-	LastSlot int             `json:"last_slot"`
-	Slots    [NumSlots]Slot  `json:"slots"`
+	LastSlot int            `json:"last_slot"`
+	Slots    [NumSlots]Slot `json:"slots"`
 }
 
 func EmptyBank() SaveBank {
@@ -92,6 +93,15 @@ func (s Slot) ClearedCount() int {
 		}
 	}
 	return n
+}
+
+// RecalcTotalScore computes TotalScore cleanly from the sum of each stage's best score.
+func (s *Slot) RecalcTotalScore() {
+	sum := 0
+	for _, st := range s.Stages {
+		sum += st.BestScore
+	}
+	s.TotalScore = sum
 }
 
 func (s *Slot) Touch() {
