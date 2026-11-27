@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pixel Knight Odyssey — Go + Ebitengine</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #0b0e18;
+      color: #f0f6fc;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    #loading {
+      text-align: center;
+      padding: 26px 36px;
+      border: 2px solid #3c4b75;
+      border-radius: 10px;
+      background: #14192a;
+      box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+    }
+    #loading h1 {
+      margin: 0 0 8px;
+      font-size: 20px;
+      color: #fccc44;
+      letter-spacing: 1.5px;
+    }
+    #loading p {
+      margin: 6px 0;
+      font-size: 13px;
+      color: #9ba8c4;
+    }
+    .tip {
+      margin-top: 12px !important;
+      color: #66def8 !important;
+    }
+  </style>
+</head>
+<body>
+  <div id="loading">
+    <h1>PIXEL KNIGHT ODYSSEY</h1>
+    <p id="status">Loading WebAssembly (~3 MB compressed)...</p>
+    <p class="tip">Click the game window once to focus &amp; unlock chiptune audio.</p>
+  </div>
+  <script src="wasm_exec.js"></script>
+  <script>
+    window.addEventListener("keydown", function (e) {
+      if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", " "].includes(e.key)) {
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    const statusEl = document.getElementById("status");
+    const go = new Go();
+    WebAssembly.instantiateStreaming(fetch("knightodyssey.wasm"), go.importObject)
+      .then((result) => {
+        document.getElementById("loading").remove();
+        go.run(result.instance);
+      })
+      .catch((err) => {
+        statusEl.textContent = "Failed to load WebAssembly: " + err;
+      });
+  </script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+dist/
+knight_odyssey_saves.json
+knight_odyssey_settings.json
+*.exe
+*.wasm
+.DS_Store
